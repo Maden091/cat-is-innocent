@@ -1,75 +1,86 @@
 #!/usr/bin/env python3
-"""Entrypoint for "One Image: The Cat Is Innocent" (make.fun).
+"""Entrypoint for the make.fun entry "One Image: The Cat Is Innocent".
 
-Writes exactly one file, cat-is-innocent.png, into $MAKEFUN_OUTPUT_DIR
-(the only writable directory in the grader; cwd and the repo are
-read-only). Nothing is written to the cwd or next to this script.
+Contract with the grader: write one file, cat-is-innocent.png, into
+$MAKEFUN_OUTPUT_DIR and exit 0. That directory is the only writable place —
+the working directory and this repo are read-only — so nothing here ever
+writes next to the script or into the cwd.
 
-Standard library only. If Pillow happens to be installed, the image is
-re-rendered from draw_cat.py; otherwise the finished PNG bundled in
-this repo (the same drawing, rendered by draw_cat.py) is copied byte
-for byte to the output as a new file with mode 0644. Either way the program
-exits 0 and the output is deterministic.
+Standard library only. When Pillow is importable the picture is re-rendered
+live by draw_cat.py; when it is not, the finished PNG bundled in this repo
+(the identical drawing, produced by that same module) is written out byte
+for byte. Both routes land on the same deterministic image.
 """
 import os
 import sys
 
 FILENAME = "cat-is-innocent.png"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-def output_dir():
-    return os.environ.get("MAKEFUN_OUTPUT_DIR") or "."
+def destination():
+    """Absolute path of the output file inside $MAKEFUN_OUTPUT_DIR."""
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "."
+    return os.path.join(out_dir, FILENAME)
 
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-
-
-def copy_bundled_png(dest):
-    """Fallback: write the repo's finished PNG to dest as a new 0644 file."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, FILENAME), "rb") as f:
-        data = f.read()
-    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+def write_bytes(path, data):
+    """Create/truncate path with mode 0644 and write all of data to it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
+        remaining = memoryview(data)
+        while remaining:
+            remaining = remaining[os.write(fd, remaining):]
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.chmod(dest, 0o644)
+    os.chmod(path, 0o644)
 
 
-def is_valid_png(path):
+def ship_bundled_png(dest):
+    """Fallback route: copy the repo's finished PNG to dest unchanged."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, FILENAME), "rb") as handle:
+        data = handle.read()
+    if not data.startswith(PNG_MAGIC):
+        raise ValueError("bundled cat-is-innocent.png is not a PNG")
+    write_bytes(dest, data)
+
+
+def looks_like_png(path):
     try:
-        with open(path, "rb") as f:
-            return f.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE
+        with open(path, "rb") as handle:
+            return handle.read(len(PNG_MAGIC)) == PNG_MAGIC
     except OSError:
         return False
 
 
-def main():
-    out = output_dir()
-    os.makedirs(out, exist_ok=True)
-    dest = os.path.join(out, FILENAME)
-    try:
-        # Never write __pycache__ into the (read-only) repo.
-        sys.dont_write_bytecode = True
-        # -P drops the script directory from sys.path, so add it back
-        # explicitly before importing the sibling module.
-        here = os.path.dirname(os.path.abspath(__file__))
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import draw_cat
+def render_fresh(dest):
+    """Preferred route: redraw the scene with Pillow via draw_cat.py."""
+    # The repo may be read-only; never try to drop __pycache__ into it.
+    sys.dont_write_bytecode = True
+    # `python3 -P` removes the script's directory from sys.path, so put it
+    # back before importing the sibling module.
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import draw_cat
 
-        draw_cat.render(dest)
-        if not is_valid_png(dest):
-            raise ValueError("render did not produce a PNG")
-        os.chmod(dest, 0o644)
+    draw_cat.render(dest)
+    if not looks_like_png(dest):
+        raise ValueError("render finished but the output is not a PNG")
+    os.chmod(dest, 0o644)
+
+
+def main():
+    dest = destination()
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    try:
+        render_fresh(dest)
     except Exception:
-        # Pillow missing (or render failed): the bundled PNG is the same
-        # image draw_cat.py produces, so ship those bytes instead.
-        copy_bundled_png(dest)
+        # No Pillow, or the render blew up: the bundled PNG is the same
+        # picture draw_cat.py would have drawn, so ship those bytes.
+        ship_bundled_png(dest)
     print("wrote", dest)
     return 0
 
